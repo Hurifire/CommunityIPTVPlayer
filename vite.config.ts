@@ -37,6 +37,49 @@ export default defineConfig({
           }
         });
 
+        // Quality measurement (relay.rs /api/probe): 8 s of the stream, no decoding.
+        let probing = false;
+        server.middlewares.use("/api/probe", async (req, res) => {
+          const reqUrl = new URL(req.url ?? "", "http://localhost");
+          const result = parseProxyTarget(reqUrl.searchParams.get("url"));
+          if (!result.ok) {
+            res.statusCode = result.status;
+            res.end(result.message);
+            return;
+          }
+          if (probing) {
+            res.statusCode = 409;
+            res.end("another measurement is running");
+            return;
+          }
+          probing = true;
+          const source = result.target.toString();
+          const { spawn } = await import("node:child_process");
+          const { default: ffmpegPath } = await import("ffmpeg-static");
+          const child = spawn(
+            typeof ffmpegPath === "string" ? ffmpegPath : "ffmpeg",
+            ["-hide_banner", "-nostats", "-user_agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 ExoPlayerLib/2.18.1",
+              "-rw_timeout", "10000000", "-i", source, "-t", "8", "-map", "0:v:0?", "-map", "0:a:0?",
+              "-c", "copy", "-f", "null", "-"],
+            { stdio: ["ignore", "ignore", "pipe"] },
+          );
+          let stderr = "";
+          child.stderr.on("data", (chunk: Buffer) => {
+            if (stderr.length < 48 * 1024) stderr += chunk.toString("utf8");
+          });
+          const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
+          req.on("close", () => child.kill("SIGKILL"));
+          child.on("close", (code) => {
+            clearTimeout(timer);
+            probing = false;
+            if (res.writableEnded || res.destroyed) return;
+            const path = result.target.pathname;
+            const redacted = stderr.split(source).join("<url>").split(path).join("/<path>");
+            res.setHeader("content-type", "application/json");
+            res.end(JSON.stringify({ ok: code === 0, exitCode: code, stderr: redacted }));
+          });
+        });
+
         // Raw byte relay (api/stream.ts on Vercel) - used for VOD / direct play.
         server.middlewares.use("/api/stream", async (req, res) => {
           try {

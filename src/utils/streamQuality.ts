@@ -165,3 +165,19 @@ export function qualitySummary(p: ProbeResult, opts?: ScoreOptions): string {
   if (p.bitrateKbps !== null) parts.push(formatMbps(p.bitrateKbps));
   return parts.join(" · ");
 }
+
+/** A short Portuguese reason from a failed ffmpeg run. */
+export function probeFailureReason(stderr: string): string {
+  const http = stderr.match(/Server returned (\d)(\d\d|XX)\b[^\n]*/i);
+  if (http) {
+    const code = http[1] + http[2];
+    if (code.startsWith("4")) return `O fornecedor recusou (${code}). Pode haver outra ligação aberta.`;
+    return `O fornecedor falhou (${code}). Tenta outra vez daqui a pouco.`;
+  }
+  if (/HTTP error 4\d\d/i.test(stderr)) return "O fornecedor recusou. Pode haver outra ligação aberta.";
+  if (/timed out|Connection timed out|rw_timeout/i.test(stderr)) return "O fornecedor não respondeu a tempo.";
+  if (/Connection refused|Failed to resolve|Network is unreachable/i.test(stderr)) {
+    return "Sem ligação ao fornecedor.";
+  }
+  return "Não foi possível ler esta versão.";
+}

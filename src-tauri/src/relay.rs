@@ -895,6 +895,119 @@ fn build_remux_ffmpeg_args(source_url: &str, start_sec: f64) -> Vec<String> {
     args
 }
 
+// ---------------------------------------------------------------------------
+// /api/probe — measure the real quality of one live version
+// ---------------------------------------------------------------------------
+
+/// One measurement at a time: many providers allow a single connection.
+static PROBE_LOCK: Mutex<()> = Mutex::const_new(());
+const PROBE_SECONDS: &str = "8";
+const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
+const PROBE_STDERR_MAX: usize = 48 * 1024;
+
+/// Read 8 s of the stream without decoding it. The stderr of this run holds
+/// the codec, size, field order and fps of the input, and the bytes read.
+fn build_probe_ffmpeg_args(source_url: &str) -> Vec<String> {
+    [
+        "-hide_banner",
+        "-nostats",
+        "-user_agent",
+        PLAYER_UA,
+        // Give up on a provider that stops sending for 10 s (microseconds).
+        "-rw_timeout",
+        "10000000",
+        "-i",
+        source_url,
+        "-t",
+        PROBE_SECONDS,
+        "-map",
+        "0:v:0?",
+        "-map",
+        "0:a:0?",
+        "-c",
+        "copy",
+        "-f",
+        "null",
+        "-",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// The input line echoes the URL, and Xtream URLs carry the user and password
+/// in the path: never hand them back to the page.
+fn redact_probe_stderr(stderr: &str, source_url: &str) -> String {
+    let mut text = stderr.replace(source_url, "<url>");
+    if let Ok(u) = url::Url::parse(source_url) {
+        text = text.replace(u.as_str(), "<url>");
+        let path = u.path();
+        if path.len() > 1 {
+            text = text.replace(path, "/<path>");
+        }
+    }
+    if text.len() > PROBE_STDERR_MAX {
+        // Keep the stream lines (start) and the byte totals (end).
+        let mut head_end = PROBE_STDERR_MAX * 3 / 4;
+        while !text.is_char_boundary(head_end) {
+            head_end -= 1;
+        }
+        let mut tail_start = text.len() - PROBE_STDERR_MAX / 4;
+        while !text.is_char_boundary(tail_start) {
+            tail_start += 1;
+        }
+        text = format!("{}\n…\n{}", &text[..head_end], &text[tail_start..]);
+    }
+    text
+}
+
+async fn probe(State(state): State<RelayState>, Query(q): Query<UrlQuery>) -> Response {
+    let target = match parse_proxy_target(q.url.as_deref()) {
+        Ok(t) => t,
+        Err((status, message)) => return cors_text(status, message),
+    };
+    let Ok(_guard) = PROBE_LOCK.try_lock() else {
+        return cors_text(StatusCode::CONFLICT, "another measurement is running".into());
+    };
+    let host = host_of(target.as_str());
+    let mut cmd = Command::new(state.ffmpeg.as_ref());
+    cmd.args(build_probe_ffmpeg_args(target.as_str()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return cors_text(
+                StatusCode::BAD_GATEWAY,
+                format!("could not start ffmpeg ({}): {e}", state.ffmpeg.display()),
+            )
+        }
+    };
+    let burst = note_request(&state, &host).await;
+    log::info!("[probe] host={host} ({burst} reqs/{}s)", REQUEST_RATE_WINDOW.as_secs());
+    // On timeout the future is dropped with the child, which kills ffmpeg.
+    match tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            axum::Json(serde_json::json!({
+                "ok": out.status.success(),
+                "exitCode": out.status.code(),
+                "stderr": redact_probe_stderr(&stderr, target.as_str()),
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => cors_text(StatusCode::BAD_GATEWAY, format!("ffmpeg failed: {e}")),
+        Err(_) => cors_text(StatusCode::GATEWAY_TIMEOUT, "measurement timed out".into()),
+    }
+}
+
 /// Stream a container the engine cannot open as fragmented MP4 it can.
 async fn remux(State(state): State<RelayState>, Query(q): Query<RemuxQuery>) -> Response {
     let target = match parse_proxy_target(Some(q.url.as_str())) {
@@ -1202,6 +1315,7 @@ pub fn router(
         )
         .route("/api/stream", get(stream))
         .route("/api/remux", get(remux))
+        .route("/api/probe", get(probe))
         .route("/api/restream/index.m3u8", get(restream_manifest))
         .route("/api/restream/stop", post(restream_stop))
         .route("/api/restream/:session/:file", get(restream_segment))
@@ -3801,6 +3915,39 @@ fn is_blocked_host(host: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_args_copy_eight_seconds_without_decoding() {
+        let args = build_probe_ffmpeg_args("http://h/live/u/p/1.ts");
+        let i = args.iter().position(|a| a == "-i").unwrap();
+        assert_eq!(args[i + 1], "http://h/live/u/p/1.ts");
+        let t = args.iter().position(|a| a == "-t").unwrap();
+        assert!(t > i, "-t must limit the output, after -i");
+        assert_eq!(args[t + 1], "8");
+        assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "copy"));
+        assert_eq!(args.last().unwrap(), "-");
+    }
+
+    #[test]
+    fn probe_stderr_never_contains_the_credentials() {
+        let url = "http://srv.example:8080/live/joao/segredo123/4567.ts";
+        let stderr = format!(
+            "Input #0, mpegts, from '{url}':\n  Stream #0:0[0x100]: Video: h264 (High)\n[http @ 0x1] Opening '{}' for reading\n",
+            "http://srv.example:8080/live/joao/segredo123/4567.ts"
+        );
+        let out = redact_probe_stderr(&stderr, url);
+        assert!(!out.contains("segredo123"), "{out}");
+        assert!(!out.contains("joao"), "{out}");
+        assert!(out.contains("Video: h264"));
+    }
+
+    #[test]
+    fn probe_stderr_is_capped_keeping_head_and_tail() {
+        let big = format!("HEAD{}TAIL", "é".repeat(PROBE_STDERR_MAX));
+        let out = redact_probe_stderr(&big, "http://h/x.ts");
+        assert!(out.len() <= PROBE_STDERR_MAX + 8);
+        assert!(out.starts_with("HEAD") && out.ends_with("TAIL"));
+    }
 
     #[test]
     fn retry_after_absent_or_unparseable_falls_back_to_default() {
