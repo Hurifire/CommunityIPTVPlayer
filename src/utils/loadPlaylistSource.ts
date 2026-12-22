@@ -2,6 +2,7 @@ import type { ImportResult, PlaylistSource } from "../types/models";
 import { parseM3u, parseM3uChunked } from "./parseM3u";
 import { toRelayUrl } from "./secureUrl";
 import { importXtreamPlaylist, xtreamSourceFromUrl } from "./xtream";
+import { keepLiveOnly } from "./liveOnly";
 
 interface LoadPlaylistSourceOptions {
   onProgress?: (value: number) => void;
@@ -83,6 +84,7 @@ export const loadPlaylistSource = async (
   onProgress?.(100);
   return {
     ...parsed,
+    items: keepLiveOnly(parsed.items),
     sourceContent: text,
   };
 };
