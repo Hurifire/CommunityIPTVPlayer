@@ -13,7 +13,13 @@ export const useFavorites = (favorites: FavoriteEntry[], setFavorites: (next: Fa
     setFavorites([{ playlistId, itemId, addedAt: now() }, ...favorites]);
   };
 
+  /** Remove several at once (a channel's versions) in a single update. */
+  const removeFavorites = (itemIds: string[]) => {
+    const drop = new Set(itemIds);
+    setFavorites(favorites.filter((entry) => !drop.has(entry.itemId)));
+  };
+
   const clearFavorites = () => setFavorites([]);
 
-  return { favoriteSet, toggleFavorite, clearFavorites };
+  return { favoriteSet, toggleFavorite, removeFavorites, clearFavorites };
 };

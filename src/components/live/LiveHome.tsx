@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, Gauge, Loader2, Search, Settings, Square, Star, X } from "lucide-react";
 import type { PlaylistItem } from "../../types/models";
@@ -34,6 +34,7 @@ export interface LiveHomeProps {
   onPlay: (item: PlaylistItem) => void;
   onStop: () => void;
   onToggleFavorite: (item: PlaylistItem) => void;
+  onRemoveFavorites: (itemIds: string[]) => void;
   onOpenSettings: () => void;
   onAddPlaylist: () => void;
 }
@@ -77,6 +78,7 @@ export const LiveHome = ({
   onPlay,
   onStop,
   onToggleFavorite,
+  onRemoveFavorites,
   onOpenSettings,
   onAddPlaylist,
 }: LiveHomeProps) => {
@@ -88,6 +90,8 @@ export const LiveHome = ({
   const listRef = useRef<HTMLDivElement>(null);
 
   const groups = useMemo(() => groupChannelVariants(items), [items]);
+  const searchNames = useMemo(() => new Map(groups.map((g) => [g.key, normalise(g.name)])), [groups]);
+  const deferredQuery = useDeferredValue(query);
 
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -106,8 +110,8 @@ export const LiveHome = ({
   };
 
   const visibleGroups = useMemo(() => {
-    const q = normalise(query.trim());
-    if (q) return groups.filter((g) => normalise(g.name).includes(q));
+    const q = normalise(deferredQuery.trim());
+    if (q) return groups.filter((g) => searchNames.get(g.key)!.includes(q));
     if (filter === "favorites") {
       return groups.filter((g) => g.variants.some((v) => favoriteSet.has(v.item.id)));
     }
@@ -121,7 +125,7 @@ export const LiveHome = ({
     }
     if (activeCategory === ALL) return groups;
     return groups.filter((g) => g.groups.includes(activeCategory));
-  }, [groups, query, filter, favoriteSet, recentsItems, activeCategory]);
+  }, [groups, searchNames, deferredQuery, filter, favoriteSet, recentsItems, activeCategory]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
@@ -149,7 +153,8 @@ export const LiveHome = ({
   // Offer "measure all" only for short lists; stop counting past the limit so
   // a 3000-channel "Todas" view stays cheap on every render.
   const unmeasured: PlaylistItem[] = [];
-  if (canMeasure) {
+  // Each version needs a cache lookup; skip the scan for very long lists.
+  if (canMeasure && visibleGroups.length <= MEASURE_ALL_LIMIT) {
     outer: for (const g of visibleGroups) {
       for (const v of g.variants) {
         if (quality.get(v.item)) continue;
@@ -317,7 +322,7 @@ export const LiveHome = ({
                 onPlay={play}
                 onToggleFavorite={() => {
                   const favs = group.variants.filter((v) => favoriteSet.has(v.item.id));
-                  if (favs.length > 0) favs.forEach((v) => onToggleFavorite(v.item));
+                  if (favs.length > 0) onRemoveFavorites(favs.map((v) => v.item.id));
                   else onToggleFavorite(group.variants[0].item);
                 }}
               />

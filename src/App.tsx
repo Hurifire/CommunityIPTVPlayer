@@ -341,7 +341,7 @@ const App = () => {
     progressLabel: importProgressLabel,
   } = usePlaylistImport();
 
-  const { favoriteSet, toggleFavorite, clearFavorites } = useFavorites(state.favorites, setFavorites);
+  const { favoriteSet, toggleFavorite, removeFavorites, clearFavorites } = useFavorites(state.favorites, setFavorites);
   const { pushRecent, clearRecents } = useRecents(state.recents, setRecents);
   const { updateProgress, setWatched, clearContinueWatching, removeContinueWatching, getResumePosition } = useContinueWatching(
     state.continueWatching,
@@ -1437,6 +1437,7 @@ const App = () => {
             onPlay={handlePlay}
             onStop={handleStop}
             onToggleFavorite={handleToggleFavorite}
+            onRemoveFavorites={removeFavorites}
             onOpenSettings={() => setSettingsOpen(true)}
             onAddPlaylist={() => setImportOpen(true)}
           />

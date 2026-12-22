@@ -911,11 +911,18 @@ const PROBE_STDERR_MAX: usize = 48 * 1024;
 /// Read 8 s of the stream without decoding it. The stderr of this run holds
 /// the codec, size, field order and fps of the input, and the bytes read.
 fn build_probe_ffmpeg_args(source_url: &str) -> Vec<String> {
+    // Same Referer as remux/restream: some panels reject requests without it.
+    let referer = match url::Url::parse(source_url) {
+        Ok(u) => format!("Referer: {}://{}/\r\n", u.scheme(), u.host_str().unwrap_or_default()),
+        Err(_) => String::new(),
+    };
     [
         "-hide_banner",
         "-nostats",
         "-user_agent",
         PLAYER_UA,
+        "-headers",
+        referer.as_str(),
         // Give up on a provider that stops sending for 10 s (microseconds).
         "-rw_timeout",
         "10000000",
@@ -993,6 +1000,11 @@ fn redact_probe_stderr(stderr: &str, source_url: &str) -> String {
 
 async fn probe_stop() -> Response {
     PROBE_CANCEL.notify_waiters();
+    // Answer once the measurement has let go (its ffmpeg was killed on drop),
+    // plus a moment for the provider socket to close, so playback that starts
+    // next does not meet a second connection.
+    let _done = PROBE_LOCK.lock().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     cors_text(StatusCode::OK, "ok".into())
 }
 

@@ -70,9 +70,15 @@ export default defineConfig({
           );
           let stderr = "";
           child.stderr.on("data", (chunk: Buffer) => {
-            if (stderr.length < 48 * 1024) stderr += chunk.toString("utf8");
+            stderr += chunk.toString("utf8");
+            // Keep the stream lines (start) and the byte totals (end).
+            if (stderr.length > 64 * 1024) stderr = stderr.slice(0, 36 * 1024) + "\n…\n" + stderr.slice(-12 * 1024);
           });
-          const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
+          let timedOut = false;
+          const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+          }, 25_000);
           killProbe = () => child.kill("SIGKILL");
           req.on("close", () => child.kill("SIGKILL"));
           child.on("error", (error) => {
@@ -89,11 +95,15 @@ export default defineConfig({
             probing = false;
             killProbe = null;
             if (res.writableEnded || res.destroyed) return;
+            if (timedOut) {
+              res.statusCode = 504;
+              res.end("measurement timed out");
+              return;
+            }
             const path = result.target.pathname;
-            const redacted = stderr
-              .split(source).join("<url>")
-              .split(path).join("/<path>")
-              .replace(/https?:\/\/[^\s'"]+/g, "<url>");
+            let redacted = stderr.split(source).join("<url>");
+            if (path.length > 1) redacted = redacted.split(path).join("/<path>");
+            redacted = redacted.replace(/https?:\/\/[^\s'"]+/g, "<url>");
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ ok: code === 0, exitCode: code, stderr: redacted }));
           });

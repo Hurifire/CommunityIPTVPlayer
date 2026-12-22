@@ -48,7 +48,15 @@ export function useQualityMeasurements(): QualityMeasurements {
       const controller = new AbortController();
       abortRef.current = controller;
       try {
-        const result = await probeStream(item.streamUrl, controller.signal);
+        let result;
+        try {
+          result = await probeStream(item.streamUrl, controller.signal);
+        } catch (error) {
+          // Right after a cancel the relay may still be finishing the old run.
+          if (!(error instanceof ProbeError && error.kind === "busy") || controller.signal.aborted) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          result = await probeStream(item.streamUrl, controller.signal);
+        }
         setCachedQuality(item, result);
         errorsRef.current.delete(qualityKey(item));
       } catch (error) {
