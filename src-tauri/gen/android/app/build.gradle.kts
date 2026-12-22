@@ -45,6 +45,9 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            // Test builds install next to the signed app instead of over it
+            // (different signature), with their own name and data.
+            applicationIdSuffix = ".teste"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
