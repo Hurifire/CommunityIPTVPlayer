@@ -19,40 +19,6 @@ interface XtreamLiveStream {
   [key: string]: unknown;
 }
 
-interface XtreamVodStream {
-  stream_id?: string | number;
-  name?: string;
-  category_id?: string | number;
-  stream_icon?: string;
-  duration?: string | number;
-  duration_secs?: string | number;
-  rating?: string | number;
-  plot?: string;
-  genre?: string;
-  cast?: string;
-  director?: string;
-  year?: string | number;
-  releaseDate?: string;
-  container_extension?: string;
-  added?: string;
-  [key: string]: unknown;
-}
-
-interface XtreamSeries {
-  series_id?: string | number;
-  name?: string;
-  category_id?: string | number;
-  cover?: string;
-  plot?: string;
-  genre?: string;
-  cast?: string;
-  director?: string;
-  releaseDate?: string;
-  rating?: string | number;
-  last_modified?: string;
-  [key: string]: unknown;
-}
-
 interface XtreamSeriesEpisode {
   id?: string | number;
   season?: string | number;
@@ -164,11 +130,6 @@ const resolveXtreamLiveOutput = (
   return choice;
 };
 
-const buildMovieStreamUrl = (config: XtreamSourceConfig, streamId: string, extension?: string): string => {
-  const container = nonEmpty(extension) ?? "mp4";
-  return `${trimTrailingSlash(config.host)}/movie/${encodeURIComponent(config.username)}/${encodeURIComponent(config.password)}/${encodeURIComponent(streamId)}.${container}`;
-};
-
 const buildEpisodeStreamUrl = (config: XtreamSourceConfig, episodeId: string, extension?: string): string => {
   const container = nonEmpty(extension) ?? "mp4";
   return `${trimTrailingSlash(config.host)}/series/${encodeURIComponent(config.username)}/${encodeURIComponent(config.password)}/${encodeURIComponent(episodeId)}.${container}`;
@@ -224,29 +185,6 @@ const extractEpisodes = (payload: XtreamSeriesInfo["episodes"]): Array<{ season:
 
 const seriesEpisodeTitle = (episode: XtreamSeriesEpisode, fallbackIndex: number): string =>
   nonEmpty(episode.title) ?? `Episode ${nonEmpty(episode.episode_num) ?? String(fallbackIndex + 1)}`;
-
-const buildSeriesCatalogEntry = (
-  series: XtreamSeries,
-  categoryName: string,
-): XtreamSeriesCatalogEntry | null => {
-  const seriesId = nonEmpty(series.series_id);
-  const title = nonEmpty(series.name);
-  if (!seriesId || !title) return null;
-  return {
-    id: seriesId,
-    title,
-    groupTitle: categoryName,
-    logo: cleanAssetUrl(nonEmpty(series.cover)),
-    backdrop: undefined,
-    description: nonEmpty(series.plot),
-    rating: nonEmpty(series.rating),
-    releaseDate: nonEmpty(series.releaseDate),
-    metadata: {
-      ...toStringRecord(series, ["name", "cover", "plot", "rating", "releaseDate"]),
-      series_id: seriesId,
-    },
-  };
-};
 
 const mapSeriesEpisodes = (
   playlistId: string,
@@ -360,23 +298,7 @@ export const importXtreamPlaylist = async (
   ]);
   setProgress(20);
 
-  onStatus?.("Loading movies catalog...");
-  const [vodCategories, vodStreams] = await Promise.all([
-    fetchJson<XtreamCategory[]>(buildPlayerApiUrl(config, "get_vod_categories")),
-    fetchJson<XtreamVodStream[]>(buildPlayerApiUrl(config, "get_vod_streams")),
-  ]);
-  setProgress(38);
-
-  onStatus?.("Loading series catalog...");
-  const [seriesCategories, seriesList] = await Promise.all([
-    fetchJson<XtreamCategory[]>(buildPlayerApiUrl(config, "get_series_categories")),
-    fetchJson<XtreamSeries[]>(buildPlayerApiUrl(config, "get_series")),
-  ]);
-  setProgress(52);
-
   const liveCategoryById = categoryMap(liveCategories);
-  const vodCategoryById = categoryMap(vodCategories);
-  const seriesCategoryById = categoryMap(seriesCategories);
 
   const items: PlaylistItem[] = [];
 
@@ -413,74 +335,10 @@ export const importXtreamPlaylist = async (
       shareId: computeShareIdFromUrl(streamUrl),
     } as PlaylistItem;
     items.push(baseItem);
-    if (String(stream.tv_archive ?? "0") === "1") {
-      items.push({
-        ...baseItem,
-        id: makeItemId(playlistId, "catchup", streamId),
-        section: "catchup",
-        metadata: { ...metadata, archive_mode: "supported" },
-      });
-    }
   }
 
-  for (const stream of vodStreams) {
-    const streamId = nonEmpty(stream.stream_id);
-    const title = nonEmpty(stream.name);
-    if (!streamId || !title) continue;
-    const streamUrl = buildMovieStreamUrl(config, streamId, nonEmpty(stream.container_extension));
-    items.push({
-      id: makeItemId(playlistId, "vod", streamId),
-      sourceId: streamId,
-      playlistId,
-      title,
-      displayName: title,
-      logo: cleanAssetUrl(nonEmpty(stream.stream_icon)),
-      groupTitle: vodCategoryById.get(toText(stream.category_id)) ?? "Ungrouped",
-      url: streamUrl,
-      streamUrl,
-      kind: "movie",
-      section: "movies",
-      duration: parseDuration(stream.duration_secs ?? stream.duration),
-      description: nonEmpty(stream.plot),
-      rating: nonEmpty(stream.rating),
-      releaseDate: nonEmpty(stream.releaseDate ?? stream.year),
-      tvgName: title,
-      metadata: toStringRecord(stream, ["name", "stream_icon", "category_id", "plot", "rating", "releaseDate", "year"]),
-      rawAttributes: {},
-      xuiId: streamId,
-      shareId: computeShareIdFromUrl(streamUrl),
-    });
-  }
-
-  for (const series of seriesList) {
-    const categoryName = seriesCategoryById.get(toText(series.category_id)) ?? "Ungrouped";
-    const catalog = buildSeriesCatalogEntry(series, categoryName);
-    if (!catalog) continue;
-    const detailsUrl = buildPlayerApiUrl(config, "get_series_info", { series_id: catalog.id });
-    items.push({
-      id: makeItemId(playlistId, "series", catalog.id),
-      sourceId: catalog.id,
-      playlistId,
-      title: catalog.title,
-      displayName: catalog.title,
-      logo: catalog.logo,
-      backdrop: catalog.backdrop,
-      description: catalog.description,
-      rating: catalog.rating,
-      releaseDate: catalog.releaseDate,
-      groupTitle: catalog.groupTitle,
-      url: detailsUrl,
-      streamUrl: detailsUrl,
-      kind: "series",
-      section: "series",
-      duration: null,
-      tvgName: catalog.title,
-      metadata: catalog.metadata,
-      rawAttributes: {},
-      xuiId: catalog.id,
-    });
-  }
-
+  // This fork shows live TV only: movies, series and catch-up copies are not
+  // fetched, which also makes the import much faster.
   onStatus?.("Finalizing playlist...");
   setProgress(100);
   return { items, errors };

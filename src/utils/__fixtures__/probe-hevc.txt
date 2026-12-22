@@ -1,0 +1,16 @@
+Input #0, mpegts, from 'hevc.ts':
+  Duration: 00:00:10.00, start: 1.480000, bitrate: 2091 kb/s
+  Program 1 
+    Metadata:
+      service_name    : Service01
+      service_provider: FFmpeg
+  Stream #0:0[0x100]: Video: hevc (Main) (HEVC / 0x43564548), yuv420p(tv), 1920x1080 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 1.480000
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.16.100
+  Stream #0:0: Video: hevc (Main) (HEVC / 0x43564548), yuv420p(tv), 1920x1080 [SAR 1:1 DAR 16:9], q=2-31, 25 fps, 25 tbr, 90k tbn
+Press [q] to stop, [?] for help
+[out#0/null @ 0000025e1b0c5d40] video:1998KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+frame=  202 fps=0.0 q=-1.0 Lsize=N/A time=00:00:08.08 bitrate=N/A speed=3.17e+03x elapsed=0:00:00.00    

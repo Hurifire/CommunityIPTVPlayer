@@ -1,0 +1,19 @@
+Input #0, mpegts, from 'i1080.ts':
+  Duration: 00:00:10.02, start: 1.456778, bitrate: 4297 kb/s
+  Program 1 
+    Metadata:
+      service_name    : Service01
+      service_provider: FFmpeg
+  Stream #0:0[0x100]: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(top first), 1920x1080 [SAR 1:1 DAR 16:9], 25 fps, 25 tbr, 90k tbn, start 1.480000
+  Stream #0:1[0x101]: Audio: aac (LC) ([15][0][0][0] / 0x000F), 44100 Hz, mono, fltp, 70 kb/s, start 1.456778
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+  Stream #0:1 -> #0:1 (copy)
+Output #0, null, to 'pipe:':
+  Metadata:
+    encoder         : Lavf63.16.100
+  Stream #0:0: Video: h264 (High) ([27][0][0][0] / 0x001B), yuv420p(top first), 1920x1080 [SAR 1:1 DAR 16:9], q=2-31, 25 fps, 25 tbr, 90k tbn
+  Stream #0:1: Audio: aac (LC) ([15][0][0][0] / 0x000F), 44100 Hz, mono, fltp, 70 kb/s
+Press [q] to stop, [?] for help
+[out#0/null @ 0000021616d553c0] video:4190KiB audio:69KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: unknown
+frame=  202 fps=0.0 q=-1.0 Lsize=N/A time=00:00:08.06 bitrate=N/A speed=1.51e+03x elapsed=0:00:00.00    

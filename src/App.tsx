@@ -14,7 +14,7 @@ import type {
 } from "./types/models";
 import { storage } from "./utils/storage";
 import { getShareId, itemMatchesShareId } from "./utils/shareId";
-import { buildEpisodeUrl, buildWatchPath, parseWatchPath, resolveWatchDeepLink } from "./utils/watchUrl";
+import { buildWatchPath, parseWatchPath, resolveWatchDeepLink } from "./utils/watchUrl";
 import {
   buildSeriesFromCatalog,
   findSeriesCatalogItem,
@@ -31,8 +31,9 @@ import { usePlaylistFilter } from "./hooks/usePlaylistFilter";
 import { usePlayer } from "./hooks/usePlayer";
 import { useDebouncedValue } from "./hooks/useDebouncedValue";
 import { useBackendConnection } from "./hooks/useBackendConnection";
-import { Header } from "./components/layout/Header";
-import { MobileMenu } from "./components/layout/MobileMenu";
+import { LiveHome } from "./components/live/LiveHome";
+import { SettingsSheet } from "./components/live/SettingsSheet";
+import { useQualityMeasurements } from "./hooks/useQualityMeasurements";
 import { UpdateBanner } from "./components/shared/UpdateBanner";
 import { checkForUpdate, type UpdateInfo } from "./utils/appUpdate";
 import { getRelayBase } from "./utils/secureUrl";
@@ -46,8 +47,7 @@ import { SettingsView } from "./components/views/SettingsView";
 import { ErrorState } from "./components/shared/ErrorState";
 import { InstallAppBanner } from "./components/shared/InstallAppBanner";
 import { BackendConnectionModal } from "./components/shared/BackendConnectionModal";
-import { DetailsPanel } from "./components/panels/DetailsPanel";
-import { formatDuration, now } from "./utils/time";
+import { now } from "./utils/time";
 import { playlistDb } from "./utils/indexedDb";
 import { loadPlaylistSource } from "./utils/loadPlaylistSource";
 import { loadXtreamSeriesEpisodes } from "./utils/xtream";
@@ -95,25 +95,18 @@ const App = () => {
   const [deepLinkError, setDeepLinkError] = useState<string | null>(null);
   const [loadingSeriesId, setLoadingSeriesId] = useState<string | null>(null);
   const [connectionOpen, setConnectionOpen] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [connectionPlaybackError, setConnectionPlaybackError] = useState<string | null>(null);
-  /**
-   * Resolution/duration of a dropped file, read once its metadata loads. Held
-   * beside the item rather than merged into it on purpose: the playback effect
-   * depends on the item's identity, so enriching it would restart playback,
-   * which would load metadata again — a loop.
-   */
-  const [localMediaInfo, setLocalMediaInfo] = useState<{
-    width: number;
-    height: number;
-    durationSec: number | null;
-  } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
   const updateCheckedRef = useRef(false);
   const backendConnection = useBackendConnection();
   const canPlayVideos = backendConnection.connected;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Picture size on screen (from the <video> element), for the quality card. */
+  const [playingSize, setPlayingSize] = useState<{ width: number; height: number } | null>(null);
+  const quality = useQualityMeasurements();
+  const { isBusy: measuringBusy, stopAll: stopMeasuring } = quality;
 
   // Remote devices (another browser on http://<master-ip>:11471/) choose per
   // session between following the master's playback and browsing normally.
@@ -204,12 +197,6 @@ const App = () => {
   );
   const setSettings = useCallback((settings: AppSettings) => setState((prev) => ({ ...prev, settings })), []);
   const setSection = useCallback((section: PlaylistSection) => setState((prev) => ({ ...prev, section })), []);
-  const toggleRightPanel = useCallback(() => {
-    setState((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, rightPanelOpen: !prev.settings.rightPanelOpen },
-    }));
-  }, []);
 
   useEffect(() => {
     const result = storage.save(state);
@@ -316,6 +303,28 @@ const App = () => {
 
   const activePlaylist = useActivePlaylist(state.playlists, state.activePlaylistId);
   const playlistItems = useMemo(() => activePlaylist?.items ?? [], [activePlaylist]);
+  // Live TV only: playlists saved before this fork can still hold movies/series.
+  // Older saves keep an M3U channel with catch-up in "catchup", and an Xtream
+  // channel twice (live + catch-up copy): keep each stream once.
+  const liveItems = useMemo(() => {
+    const seen = new Set<string>();
+    const ordered = [...playlistItems].sort(
+      (a, b) => Number(a.section !== "live") - Number(b.section !== "live"),
+    );
+    const keep = new Set<string>();
+    for (const i of ordered) {
+      if (i.kind !== "live" && i.kind !== "unknown") continue;
+      if (i.section !== "live" && i.section !== "catchup") continue;
+      if (seen.has(i.streamUrl)) continue;
+      seen.add(i.streamUrl);
+      keep.add(i.id);
+    }
+    // A kept catch-up copy is still a live channel: the player only builds
+    // the live fallbacks (ts/HLS/restream) for section "live".
+    return playlistItems
+      .filter((i) => keep.has(i.id))
+      .map((i) => (i.section === "live" ? i : { ...i, section: "live" as const }));
+  }, [playlistItems]);
   const hasSeriesCatalog = useMemo(
     () => playlistItems.some((item) => item.section === "series" && item.kind === "series"),
     [playlistItems],
@@ -336,7 +345,7 @@ const App = () => {
     progressLabel: importProgressLabel,
   } = usePlaylistImport();
 
-  const { favoriteSet, toggleFavorite, clearFavorites } = useFavorites(state.favorites, setFavorites);
+  const { favoriteSet, toggleFavorite, removeFavorites, clearFavorites } = useFavorites(state.favorites, setFavorites);
   const { pushRecent, clearRecents } = useRecents(state.recents, setRecents);
   const { updateProgress, setWatched, clearContinueWatching, removeContinueWatching, getResumePosition } = useContinueWatching(
     state.continueWatching,
@@ -987,7 +996,22 @@ const App = () => {
     });
   }, [activePlaylist, ensureSeriesLoaded, playerState.currentItem]);
 
+  const handleStop = useCallback(() => {
+    setCurrentItem(null);
+    setPlayingSize(null);
+    navigate("/", { replace: true });
+  }, [navigate, setCurrentItem]);
+
+  useEffect(() => {
+    setPlayingSize(null);
+  }, [playerState.currentItem?.id]);
+
+  // Only the latest tap plays: a tap that is still waiting for a measurement
+  // to stop must not replace a channel chosen after it.
+  const playRequestRef = useRef(0);
+  const stoppingRef = useRef<Promise<void> | null>(null);
   const handlePlay = useCallback((item: PlaylistItem) => {
+    const request = ++playRequestRef.current;
     if (item.kind === "series") {
       if (item.playlistId !== state.activePlaylistId) setActivePlaylistId(item.playlistId);
       void ensureSeriesLoaded(item.id);
@@ -998,9 +1022,28 @@ const App = () => {
       showBackendRequired();
       return;
     }
+    // A measurement holds the provider's (often single) connection: kill it
+    // first, then start the stream.
+    if (measuringBusy() && !stoppingRef.current) {
+      const stopping = stopMeasuring().finally(() => {
+        if (stoppingRef.current === stopping) stoppingRef.current = null;
+      });
+      stoppingRef.current = stopping;
+    }
+    // A tap made while that stop is still running waits for it too.
+    if (stoppingRef.current) {
+      void stoppingRef.current.then(() => {
+        if (request !== playRequestRef.current) return;
+        setCurrentItem(item);
+        pushRecentForItem(item);
+      });
+      return;
+    }
     setCurrentItem(item);
     pushRecentForItem(item);
   }, [
+    measuringBusy,
+    stopMeasuring,
     canPlayVideos,
     ensureSeriesLoaded,
     openSearch,
@@ -1010,53 +1053,6 @@ const App = () => {
     showBackendRequired,
     state.activePlaylistId,
   ]);
-
-  const openSearchForNowPlaying = useCallback(() => {
-    const item = playerState.currentItem;
-    if (!item) {
-      openSearch();
-      return;
-    }
-
-    if (item.kind === "series") {
-      void ensureSeriesLoaded(item.id);
-      openSearch({ category: "series", seriesId: item.id });
-      return;
-    }
-
-    if (item.kind === "series_episode" || item.section === "series") {
-      const show = allSeriesForPlaylist.find((series) => series.episodes.some((ep) => ep.id === item.id));
-      if (show) {
-        void ensureSeriesLoaded(show.id);
-        openSearch({ category: "series", seriesId: show.id });
-        return;
-      }
-
-      const catalog = playlistItems.find(
-        (entry) =>
-          entry.kind === "series" &&
-          (entry.id === item.parentSeriesId ||
-            entry.xuiId === item.parentSeriesId ||
-            entry.sourceId === item.parentSeriesId),
-      );
-      if (catalog) {
-        void ensureSeriesLoaded(catalog.id);
-        openSearch({ category: "series", seriesId: catalog.id });
-        return;
-      }
-    }
-
-    const categoryBySection: Partial<Record<PlaylistSection, SearchOpenFocus["category"]>> = {
-      live: "live",
-      movies: "movies",
-      catchup: "catchup",
-      series: "series",
-      favorites: "favorites",
-      recents: "recents",
-      continue: "continue",
-    };
-    openSearch({ category: categoryBySection[item.section] ?? "all" });
-  }, [allSeriesForPlaylist, ensureSeriesLoaded, openSearch, playerState.currentItem, playlistItems]);
 
   const handleSearchPlay = useCallback(
     (item: PlaylistItem) => {
@@ -1080,47 +1076,6 @@ const App = () => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [openSearch, searchOpen]);
-
-  const goToBrowseFromDetails = useCallback(
-    (item: PlaylistItem) => {
-      // Only switch to a playlist that actually exists — a dropped local file
-      // carries a synthetic id, and selecting it would empty the whole library
-      // (and persist that). Same guard as playRemoteItem.
-      if (item.playlistId !== state.activePlaylistId && state.playlists.some((p) => p.id === item.playlistId)) {
-        setActivePlaylistId(item.playlistId);
-      }
-      if (item.kind === "series_episode") {
-        const pl = state.playlists.find((p) => p.id === item.playlistId);
-        if (!pl) return;
-        const grouped = buildSeriesViewForItems(pl.items);
-        // The grouped scan only works once episodes are loaded; fall back to the
-        // catalog row so this isn't a silent no-op for a lazily-loaded series.
-        const showId =
-          grouped.find((s) => s.episodes.some((ep) => ep.id === item.id))?.id ??
-          findSeriesCatalogItem(pl.items, item)?.id;
-        if (showId) {
-          void ensureSeriesLoaded(showId);
-          openSearch({ category: "series", seriesId: showId });
-        }
-        return;
-      }
-      if (item.kind === "series") {
-        void ensureSeriesLoaded(item.id);
-        openSearch({ category: "series", seriesId: item.id });
-        return;
-      }
-      const categoryBySection: Partial<Record<PlaylistSection, SearchOpenFocus["category"]>> = {
-        live: "live",
-        movies: "movies",
-        catchup: "catchup",
-        favorites: "favorites",
-        recents: "recents",
-        continue: "continue",
-      };
-      openSearch({ category: categoryBySection[item.section] ?? "all" });
-    },
-    [buildSeriesViewForItems, ensureSeriesLoaded, openSearch, state.activePlaylistId, state.playlists, setActivePlaylistId],
-  );
 
   const currentNextEpisode = useMemo(() => {
     const current = playerState.currentItem;
@@ -1253,7 +1208,6 @@ const App = () => {
       if (localObjectUrlRef.current) staleObjectUrlsRef.current.push(localObjectUrlRef.current);
       const objectUrl = URL.createObjectURL(file);
       localObjectUrlRef.current = objectUrl;
-      setLocalMediaInfo(null);
       // A blob URL needs no backend, so any earlier "not connected" refusal is
       // no longer about what's on screen.
       setConnectionPlaybackError(null);
@@ -1358,16 +1312,6 @@ const App = () => {
 
   const currentResume = playerState.currentItem ? getResumePosition(playerState.currentItem.id) : 0;
 
-  const currentItemPlaylist = useMemo(
-    () => state.playlists.find((p) => p.id === playerState.currentItem?.playlistId) ?? null,
-    [state.playlists, playerState.currentItem?.playlistId],
-  );
-
-  const episodePageUrl = useMemo(() => {
-    if (!playerState.currentItem || !currentItemPlaylist) return null;
-    return buildEpisodeUrl(currentItemPlaylist.name, getShareId(playerState.currentItem));
-  }, [playerState.currentItem, currentItemPlaylist]);
-
   const settingsPanel = (
     <SettingsView
       embedded
@@ -1403,25 +1347,6 @@ const App = () => {
       onAddPlaylist={() => setImportOpen(true)}
     />
   );
-  // Facts only the loaded file can tell us, folded into the details panel.
-  const localFileMetadata = useMemo(() => {
-    if (!localMediaInfo || !isLocalItem(playerState.currentItem)) return undefined;
-    return {
-      resolution: `${localMediaInfo.width}x${localMediaInfo.height}`,
-      ...(localMediaInfo.durationSec ? { length: formatDuration(localMediaInfo.durationSec) } : {}),
-    };
-  }, [localMediaInfo, playerState.currentItem]);
-
-  const detailsPanel = (
-    <DetailsPanel
-      item={playerState.currentItem}
-      extraMetadata={localFileMetadata}
-      resumeAt={currentResume}
-      episodePageUrl={episodePageUrl}
-      onGoToBrowse={isLocalItem(playerState.currentItem) ? undefined : goToBrowseFromDetails}
-    />
-  );
-
   // Remote device, first visit this session: choose sync vs regular before the
   // app (and its auto-restore effects, held via remoteGateOpen) does anything.
   // The click on this page is also the autoplay-unlock gesture for TV browsers.
@@ -1448,112 +1373,102 @@ const App = () => {
           </button>
         </div>
       ) : null}
-      <Header
-        currentItem={playerState.currentItem}
-        rightPanelOpen={state.settings.rightPanelOpen}
-        backendStatus={backendConnection.status}
-        onOpenSearch={() => openSearch()}
-        onOpenNowPlaying={openSearchForNowPlaying}
-        onOpenBackendConnection={() => setConnectionOpen(true)}
-        onToggleRightPanel={toggleRightPanel}
-        onToggleMobileMenu={() => setMobileMenuOpen((open) => !open)}
-      />
-      <main className="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1 flex-col overflow-hidden px-4 py-3 lg:px-8">
-        <div
-          className={
-            state.settings.rightPanelOpen
-              ? "grid h-full min-h-0 gap-4 overflow-hidden xl:grid-cols-[minmax(0,1fr)_380px]"
-              : "grid h-full min-h-0 gap-4 overflow-hidden"
-          }
-        >
-          <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
-            {updateInfo && !updateDismissed ? (
-              <UpdateBanner
-                update={updateInfo}
-                busy={updateBusy}
-                onUpdate={() => void handleUpdate()}
-                onDismiss={() => setUpdateDismissed(true)}
-              />
-            ) : null}
-            <VideoPlayer
-              // Mobile: a normal 16:9 frame at the top with the content list
-              // below (see the sm:hidden panel further down). sm+ keeps the
-              // player filling the column next to the right sidebar.
-              className="aspect-video w-full shrink-0 sm:aspect-auto sm:min-h-0 sm:w-auto sm:flex-1 sm:shrink"
-              item={playerState.currentItem}
-              // A sync follower must start playback without a click — the
-              // master, not the user in front of this screen, chose the item.
-              autoplay={state.settings.autoplay || syncFollowerActive}
-              volume={playerState.volume}
-              muted={playerState.muted}
-              volumePercentMode={state.settings.volumePercentMode}
-              onVolume={handlePlayerVolume}
-              onMuted={setMuted}
-              onError={setError}
-              onPlayingState={setPlaying}
-              onProgress={onPlayerProgress}
-              onEnded={onPlayerEnded}
-              resumeFrom={currentResume}
-              onPlayLocalFile={handlePlayLocalFile}
-              // Only while THAT file is what's on screen — playing something
-              // else must not leave the previous file's audio as the reference.
-              localFile={isLocalItem(playerState.currentItem) ? localFile : null}
-              onMediaInfo={(info) => {
-                if (isLocalItem(playerState.currentItem)) setLocalMediaInfo(info);
-              }}
-              // A local file streams from a blob URL — it needs no backend.
-              playbackBlocked={!canPlayVideos && !isLocalItem(playerState.currentItem)}
-              onPlaybackBlockedAction={showBackendRequired}
-              nextEpisode={currentNextEpisode}
-              onPlayNextEpisode={() => currentNextEpisode && handlePlay(currentNextEpisode)}
-              creditsDetection={state.settings.creditsDetection}
-              creditsAutoNext={state.settings.creditsAutoNext}
-              videoFitMode={state.settings.videoFitMode}
-              onVideoFitModeChange={(videoFitMode) => setSettings({ ...state.settings, videoFitMode })}
-            />
-            {importError ? <ErrorState message={importError} onRetry={() => setImportError(null)} /> : null}
-            {storageError ? <ErrorState message={storageError} /> : null}
-            {deepLinkError ? (
-              <ErrorState
-                message={deepLinkError}
-                actionLabel="Go to home"
-                onRetry={() => {
-                  setDeepLinkError(null);
-                  navigate("/", { replace: true });
+      <main className="mx-auto flex min-h-0 w-full max-w-[1920px] flex-1 flex-col gap-3 overflow-hidden px-3 py-3 sm:px-4 lg:px-8">
+        {updateInfo && !updateDismissed ? (
+          <UpdateBanner
+            update={updateInfo}
+            busy={updateBusy}
+            onUpdate={() => void handleUpdate()}
+            onDismiss={() => setUpdateDismissed(true)}
+          />
+        ) : null}
+        {importError ? <ErrorState message={importError} onRetry={() => setImportError(null)} /> : null}
+        {storageError ? <ErrorState message={storageError} /> : null}
+        {deepLinkError ? (
+          <ErrorState
+            message={deepLinkError}
+            actionLabel="Ir para o início"
+            onRetry={() => {
+              setDeepLinkError(null);
+              navigate("/", { replace: true });
+            }}
+          />
+        ) : null}
+        {connectionPlaybackError ? (
+          <ErrorState
+            message={connectionPlaybackError}
+            actionLabel="Abrir ligação"
+            onRetry={() => setConnectionOpen(true)}
+          />
+        ) : null}
+        {/* Phones: the player (only while a channel plays) above the channel
+            list. Tablet/desktop: player on the left, list in the right column. */}
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(340px,440px)] sm:gap-4">
+          <div className={playerState.currentItem ? "flex shrink-0 flex-col sm:min-h-0" : "hidden min-h-0 flex-col sm:flex"}>
+            {playerState.currentItem ? (
+              <VideoPlayer
+                className="aspect-video w-full shrink-0 sm:aspect-auto sm:min-h-0 sm:w-auto sm:flex-1 sm:shrink"
+                item={playerState.currentItem}
+                // A sync follower must start playback without a click — the
+                // master, not the user in front of this screen, chose the item.
+                autoplay={state.settings.autoplay || syncFollowerActive}
+                volume={playerState.volume}
+                muted={playerState.muted}
+                volumePercentMode={state.settings.volumePercentMode}
+                onVolume={handlePlayerVolume}
+                onMuted={setMuted}
+                onError={setError}
+                onPlayingState={setPlaying}
+                onProgress={onPlayerProgress}
+                onEnded={onPlayerEnded}
+                resumeFrom={currentResume}
+                onPlayLocalFile={handlePlayLocalFile}
+                localFile={isLocalItem(playerState.currentItem) ? localFile : null}
+                onMediaInfo={(info) => {
+                  setPlayingSize({ width: info.width, height: info.height });
                 }}
+                playbackBlocked={!canPlayVideos && !isLocalItem(playerState.currentItem)}
+                onPlaybackBlockedAction={showBackendRequired}
+                nextEpisode={currentNextEpisode}
+                onPlayNextEpisode={() => currentNextEpisode && handlePlay(currentNextEpisode)}
+                creditsDetection={state.settings.creditsDetection}
+                creditsAutoNext={state.settings.creditsAutoNext}
+                videoFitMode={state.settings.videoFitMode}
+                onVideoFitModeChange={(videoFitMode) => setSettings({ ...state.settings, videoFitMode })}
               />
-            ) : null}
-            {connectionPlaybackError ? (
-              <ErrorState
-                message={connectionPlaybackError}
-                actionLabel="Open connection"
-                onRetry={() => setConnectionOpen(true)}
-              />
-            ) : null}
-            {/* Phones: the playlists + details panels sit right under the player
-                (the sm+ right column below carries them otherwise). */}
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden sm:hidden">
-              {playlistsPanel}
-              {detailsPanel}
-            </div>
+            ) : (
+              <div className="panel flex flex-1 items-center justify-center p-6 text-center text-slate-400">
+                Escolhe um canal na lista.
+              </div>
+            )}
           </div>
-          {/* Tablet/desktop right column. Hidden on phones — those panels are
-              under the player there. */}
-          {state.settings.rightPanelOpen ? (
-            <div className="hidden h-full min-h-0 flex-col gap-3 overflow-hidden sm:flex">
-              {playlistsPanel}
-              {detailsPanel}
-            </div>
-          ) : null}
+          <LiveHome
+            items={liveItems}
+            favoriteSet={favoriteSet}
+            recentsItems={recentsItems}
+            currentItem={playerState.currentItem}
+            playingSize={playingSize}
+            canMeasure={canPlayVideos}
+            quality={quality}
+            settingsAttention={!backendConnection.connected}
+            onPlay={handlePlay}
+            onStop={handleStop}
+            onToggleFavorite={handleToggleFavorite}
+            onRemoveFavorites={removeFavorites}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onAddPlaylist={() => setImportOpen(true)}
+          />
         </div>
       </main>
-      <MobileMenu
-        open={mobileMenuOpen}
-        onClose={() => setMobileMenuOpen(false)}
+      <SettingsSheet
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
         backendStatus={backendConnection.status}
         onOpenBackendConnection={() => setConnectionOpen(true)}
-        onOpenSettings={() => openSearch({ category: "settings" })}
-      />
+      >
+        {playlistsPanel}
+        {settingsPanel}
+      </SettingsSheet>
       <SearchOverlay
         open={searchOpen}
         onClose={closeSearch}
