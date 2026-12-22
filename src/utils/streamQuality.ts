@@ -134,7 +134,9 @@ export function pickRecommended(
   return best;
 }
 
+/** "720p", "1080i", or "1080" when ffmpeg did not say how it is scanned. */
 function lines(p: ProbeResult): string {
+  if (p.interlaced === null) return String(p.height);
   return `${p.height}${p.interlaced ? "i" : "p"}`;
 }
 

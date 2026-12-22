@@ -106,6 +106,7 @@ const App = () => {
   /** Picture size on screen (from the <video> element), for the quality card. */
   const [playingSize, setPlayingSize] = useState<{ width: number; height: number } | null>(null);
   const quality = useQualityMeasurements();
+  const { isBusy: measuringBusy, stopAll: stopMeasuring } = quality;
 
   // Remote devices (another browser on http://<master-ip>:11471/) choose per
   // session between following the master's playback and browsing normally.
@@ -303,10 +304,23 @@ const App = () => {
   const activePlaylist = useActivePlaylist(state.playlists, state.activePlaylistId);
   const playlistItems = useMemo(() => activePlaylist?.items ?? [], [activePlaylist]);
   // Live TV only: playlists saved before this fork can still hold movies/series.
-  const liveItems = useMemo(
-    () => playlistItems.filter((i) => i.section === "live" && (i.kind === "live" || i.kind === "unknown")),
-    [playlistItems],
-  );
+  // Older saves keep an M3U channel with catch-up in "catchup", and an Xtream
+  // channel twice (live + catch-up copy): keep each stream once.
+  const liveItems = useMemo(() => {
+    const seen = new Set<string>();
+    const ordered = [...playlistItems].sort(
+      (a, b) => Number(a.section !== "live") - Number(b.section !== "live"),
+    );
+    const keep = new Set<string>();
+    for (const i of ordered) {
+      if (i.kind !== "live" && i.kind !== "unknown") continue;
+      if (i.section !== "live" && i.section !== "catchup") continue;
+      if (seen.has(i.streamUrl)) continue;
+      seen.add(i.streamUrl);
+      keep.add(i.id);
+    }
+    return playlistItems.filter((i) => keep.has(i.id));
+  }, [playlistItems]);
   const hasSeriesCatalog = useMemo(
     () => playlistItems.some((item) => item.section === "series" && item.kind === "series"),
     [playlistItems],
@@ -999,9 +1013,20 @@ const App = () => {
       showBackendRequired();
       return;
     }
+    // A measurement holds the provider's (often single) connection: kill it
+    // first, then start the stream.
+    if (measuringBusy()) {
+      void stopMeasuring().then(() => {
+        setCurrentItem(item);
+        pushRecentForItem(item);
+      });
+      return;
+    }
     setCurrentItem(item);
     pushRecentForItem(item);
   }, [
+    measuringBusy,
+    stopMeasuring,
     canPlayVideos,
     ensureSeriesLoaded,
     openSearch,

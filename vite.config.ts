@@ -39,6 +39,11 @@ export default defineConfig({
 
         // Quality measurement (relay.rs /api/probe): 8 s of the stream, no decoding.
         let probing = false;
+        let killProbe: (() => void) | null = null;
+        server.middlewares.use("/api/probe/stop", (_req, res) => {
+          killProbe?.();
+          res.end("ok");
+        });
         server.middlewares.use("/api/probe", async (req, res) => {
           const reqUrl = new URL(req.url ?? "", "http://localhost");
           const result = parseProxyTarget(reqUrl.searchParams.get("url"));
@@ -68,10 +73,21 @@ export default defineConfig({
             if (stderr.length < 48 * 1024) stderr += chunk.toString("utf8");
           });
           const timer = setTimeout(() => child.kill("SIGKILL"), 25_000);
+          killProbe = () => child.kill("SIGKILL");
           req.on("close", () => child.kill("SIGKILL"));
+          child.on("error", (error) => {
+            clearTimeout(timer);
+            probing = false;
+            killProbe = null;
+            if (!res.headersSent) {
+              res.statusCode = 502;
+              res.end(`could not start ffmpeg: ${error.message}`);
+            }
+          });
           child.on("close", (code) => {
             clearTimeout(timer);
             probing = false;
+            killProbe = null;
             if (res.writableEnded || res.destroyed) return;
             const path = result.target.pathname;
             const redacted = stderr

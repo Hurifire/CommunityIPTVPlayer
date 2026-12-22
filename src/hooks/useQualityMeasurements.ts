@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PlaylistItem } from "../types/models";
 import { getCachedQuality, qualityKey, setCachedQuality, type CachedQuality } from "../utils/qualityCache";
-import { probeStream, ProbeError } from "../utils/probeStream";
+import { probeStream, ProbeError, stopProbe } from "../utils/probeStream";
 import { stopRestream } from "../utils/xtreamStreamUrl";
 
 export interface QualityMeasurements {
@@ -16,6 +16,10 @@ export interface QualityMeasurements {
   /** Queue versions to measure, one at a time. */
   measure: (items: PlaylistItem[]) => void;
   cancel: () => void;
+  /** True while a measurement runs or is about to start. */
+  isBusy: () => boolean;
+  /** Cancel and wait until the relay has killed its ffmpeg. */
+  stopAll: () => Promise<void>;
 }
 
 /**
@@ -30,10 +34,11 @@ export function useQualityMeasurements(): QualityMeasurements {
   const runningRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const errorsRef = useRef(new Map<string, string>());
+  const doneRef = useRef<Promise<void>>(Promise.resolve());
 
-  const run = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
+  const loop = useCallback(async () => {
+    // Shown as busy from the first moment, so a tap on a channel cancels it.
+    setMeasuringId(queueRef.current[0]?.id ?? null);
     // Release any restream the player left open before taking the connection.
     await stopRestream();
     while (queueRef.current.length > 0) {
@@ -65,12 +70,18 @@ export function useQualityMeasurements(): QualityMeasurements {
     runningRef.current = false;
   }, []);
 
+  const run = useCallback(() => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    doneRef.current = loop();
+  }, [loop]);
+
   const measure = useCallback(
     (items: PlaylistItem[]) => {
       const queued = new Set(queueRef.current.map((i) => i.id));
       for (const item of items) if (!queued.has(item.id)) queueRef.current.push(item);
       setPending(queueRef.current.length + (runningRef.current ? 1 : 0));
-      void run();
+      run();
     },
     [run],
   );
@@ -79,6 +90,15 @@ export function useQualityMeasurements(): QualityMeasurements {
     queueRef.current = [];
     abortRef.current?.abort();
   }, []);
+
+  const isBusy = useCallback(() => runningRef.current, []);
+
+  const stopAll = useCallback(async () => {
+    if (!runningRef.current) return;
+    cancel();
+    await stopProbe();
+    await doneRef.current;
+  }, [cancel]);
 
   useEffect(() => cancel, [cancel]);
 
@@ -93,5 +113,5 @@ export function useQualityMeasurements(): QualityMeasurements {
     [version],
   );
 
-  return { get, errorFor, measuringId, pending, measure, cancel };
+  return { get, errorFor, measuringId, pending, measure, cancel, isBusy, stopAll };
 }

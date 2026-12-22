@@ -901,6 +901,9 @@ fn build_remux_ffmpeg_args(source_url: &str, start_sec: f64) -> Vec<String> {
 
 /// One measurement at a time: many providers allow a single connection.
 static PROBE_LOCK: Mutex<()> = Mutex::const_new(());
+/// Wakes a running measurement so it kills its ffmpeg: the page tapped a
+/// channel (the provider may allow one connection) or the relay is exiting.
+static PROBE_CANCEL: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const PROBE_SECONDS: &str = "8";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 const PROBE_STDERR_MAX: usize = 48 * 1024;
@@ -988,6 +991,11 @@ fn redact_probe_stderr(stderr: &str, source_url: &str) -> String {
     text
 }
 
+async fn probe_stop() -> Response {
+    PROBE_CANCEL.notify_waiters();
+    cors_text(StatusCode::OK, "ok".into())
+}
+
 async fn probe(State(state): State<RelayState>, Query(q): Query<UrlQuery>) -> Response {
     let target = match parse_proxy_target(q.url.as_deref()) {
         Ok(t) => t,
@@ -996,6 +1004,10 @@ async fn probe(State(state): State<RelayState>, Query(q): Query<UrlQuery>) -> Re
     let Ok(_guard) = PROBE_LOCK.try_lock() else {
         return cors_text(StatusCode::CONFLICT, "another measurement is running".into());
     };
+    // Register for a cancel before ffmpeg starts, so none is missed.
+    let cancelled = PROBE_CANCEL.notified();
+    tokio::pin!(cancelled);
+    cancelled.as_mut().enable();
     let host = host_of(target.as_str());
     let mut cmd = Command::new(state.ffmpeg.as_ref());
     cmd.args(build_probe_ffmpeg_args(target.as_str()))
@@ -1019,8 +1031,16 @@ async fn probe(State(state): State<RelayState>, Query(q): Query<UrlQuery>) -> Re
     };
     let burst = note_request(&state, &host).await;
     log::info!("[probe] host={host} ({burst} reqs/{}s)", REQUEST_RATE_WINDOW.as_secs());
-    // On timeout the future is dropped with the child, which kills ffmpeg.
-    match tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await {
+    // On timeout or cancel the future is dropped with the child, which kills
+    // ffmpeg (kill_on_drop).
+    let outcome = tokio::select! {
+        r = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()) => Some(r),
+        _ = &mut cancelled => None,
+    };
+    let Some(outcome) = outcome else {
+        return cors_text(StatusCode::CONFLICT, "measurement cancelled".into());
+    };
+    match outcome {
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             axum::Json(serde_json::json!({
@@ -1343,6 +1363,7 @@ pub fn router(
         .route("/api/stream", get(stream))
         .route("/api/remux", get(remux))
         .route("/api/probe", get(probe))
+        .route("/api/probe/stop", post(probe_stop))
         .route("/api/restream/index.m3u8", get(restream_manifest))
         .route("/api/restream/stop", post(restream_stop))
         .route("/api/restream/:session/:file", get(restream_segment))
@@ -1739,6 +1760,8 @@ async fn takeover(
             let _ = session.child.lock().await.start_kill();
         }
     }
+    // A running quality measurement drops (and so kills) its ffmpeg.
+    PROBE_CANCEL.notify_waiters();
     // Respond first, then exit shortly after so the reply reaches the caller.
     tokio::spawn(async {
         tokio::time::sleep(Duration::from_millis(150)).await;

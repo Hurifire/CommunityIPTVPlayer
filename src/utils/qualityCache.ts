@@ -42,7 +42,10 @@ export function qualityKey(item: Pick<PlaylistItem, "streamUrl" | "xuiId">): str
   } catch {
     host = "?";
   }
-  return item.xuiId ? `${host}|${item.xuiId}` : `${host}|h${fnv1a(item.streamUrl)}`;
+  // Xtream stream ids are numbers; an M3U "xui-id" could hold anything
+  // (even a URL with a token), so only a plain number is stored as is.
+  const id = item.xuiId?.trim();
+  return id && /^\d{1,12}$/.test(id) ? `${host}|${id}` : `${host}|h${fnv1a(item.streamUrl)}`;
 }
 
 // Parsed once per store: the list renders hundreds of chips per frame.

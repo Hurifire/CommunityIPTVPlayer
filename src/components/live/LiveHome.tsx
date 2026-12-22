@@ -136,10 +136,15 @@ export const LiveHome = ({
     step: 60,
   });
 
-  const currentGroup = useMemo(
-    () => (currentItem ? groups.find((g) => g.variants.some((v) => v.item.id === currentItem.id)) ?? null : null),
-    [groups, currentItem],
-  );
+  // A channel from another list (or one no longer in this one) still gets
+  // its card, so "Parar" never disappears while something plays.
+  const currentGroup = useMemo(() => {
+    if (!currentItem) return null;
+    return (
+      groups.find((g) => g.variants.some((v) => v.item.id === currentItem.id)) ??
+      groupChannelVariants([currentItem])[0]
+    );
+  }, [groups, currentItem]);
 
   // Offer "measure all" only for short lists; stop counting past the limit so
   // a 3000-channel "Todas" view stays cheap on every render.
@@ -157,10 +162,8 @@ export const LiveHome = ({
   const measuring = quality.measuringId !== null;
   const measureBlockedReason = currentItem ? "Pára o canal para medir: o fornecedor só deixa uma ligação." : null;
 
-  const play = (item: PlaylistItem) => {
-    if (measuring) quality.cancel();
-    onPlay(item);
-  };
+  // App's play handler stops any measurement before the stream starts.
+  const play = onPlay;
 
   return (
     <section className="flex h-full min-h-0 flex-col gap-2" aria-label="TV em direto">

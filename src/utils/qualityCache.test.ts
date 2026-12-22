@@ -36,6 +36,8 @@ describe("qualityKey", () => {
     assert.equal(qualityKey(xtream), "srv.example:8080|4567");
     assert.ok(!qualityKey(m3u).includes("segredo123"));
     assert.ok(qualityKey(m3u).startsWith("cdn.example|h"));
+    const odd = { streamUrl: m3u.streamUrl, xuiId: "http://x/?token=segredo123" };
+    assert.ok(!qualityKey(odd).includes("segredo123"));
   });
 });
 
