@@ -47,7 +47,9 @@ export function useQualityMeasurements(): QualityMeasurements {
         setCachedQuality(item, result);
         errorsRef.current.delete(qualityKey(item));
       } catch (error) {
-        if (controller.signal.aborted) break;
+        // Cancelled: cancel() already emptied the queue; anything queued
+        // since then still runs.
+        if (controller.signal.aborted) continue;
         const message = error instanceof ProbeError ? error.message : "Não foi possível medir.";
         errorsRef.current.set(qualityKey(item), message);
         if (error instanceof ProbeError && error.kind === "unavailable") {
@@ -58,7 +60,6 @@ export function useQualityMeasurements(): QualityMeasurements {
         setVersion((v) => v + 1);
       }
     }
-    queueRef.current = [];
     setPending(0);
     setMeasuringId(null);
     runningRef.current = false;

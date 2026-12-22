@@ -74,7 +74,10 @@ export default defineConfig({
             probing = false;
             if (res.writableEnded || res.destroyed) return;
             const path = result.target.pathname;
-            const redacted = stderr.split(source).join("<url>").split(path).join("/<path>");
+            const redacted = stderr
+              .split(source).join("<url>")
+              .split(path).join("/<path>")
+              .replace(/https?:\/\/[^\s'"]+/g, "<url>");
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ ok: code === 0, exitCode: code, stderr: redacted }));
           });

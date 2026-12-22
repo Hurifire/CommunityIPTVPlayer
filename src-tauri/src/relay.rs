@@ -935,6 +935,30 @@ fn build_probe_ffmpeg_args(source_url: &str) -> Vec<String> {
     .collect()
 }
 
+/// Replace every `http://…` / `https://…` run (up to whitespace or a quote)
+/// with `<url>`.
+fn redact_all_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let next = ["http://", "https://"]
+            .iter()
+            .filter_map(|p| rest.find(p))
+            .min();
+        let Some(start) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str("<url>");
+        let tail = &rest[start..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+            .unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+}
+
 /// The input line echoes the URL, and Xtream URLs carry the user and password
 /// in the path: never hand them back to the page.
 fn redact_probe_stderr(stderr: &str, source_url: &str) -> String {
@@ -946,6 +970,9 @@ fn redact_probe_stderr(stderr: &str, source_url: &str) -> String {
             text = text.replace(path, "/<path>");
         }
     }
+    // Redirects and HLS segments print other URLs that carry the same
+    // credentials: hide every URL, whatever its host.
+    text = redact_all_urls(&text);
     if text.len() > PROBE_STDERR_MAX {
         // Keep the stream lines (start) and the byte totals (end).
         let mut head_end = PROBE_STDERR_MAX * 3 / 4;
@@ -3939,6 +3966,15 @@ mod tests {
         assert!(!out.contains("segredo123"), "{out}");
         assert!(!out.contains("joao"), "{out}");
         assert!(out.contains("Video: h264"));
+    }
+
+    #[test]
+    fn probe_stderr_hides_redirect_and_segment_urls() {
+        let url = "http://srv.example:8080/live/joao/segredo123/4567.ts";
+        let stderr = "[hls @ 0x1] Opening 'http://cdn.other/hls/joao/segredo123/seg1.ts' for reading\nRedirect to https://x.example/a?token=segredo123 done\n";
+        let out = redact_probe_stderr(stderr, url);
+        assert!(!out.contains("segredo123"), "{out}");
+        assert!(out.contains("Opening '<url>' for reading"), "{out}");
     }
 
     #[test]
