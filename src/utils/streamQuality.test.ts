@@ -96,5 +96,7 @@ describe("labels", () => {
     assert.equal(qualitySummary(p720), "720p · 50 i/s · 3,1 Mb/s");
     assert.equal(qualitySummary(i1080), "1080i · entrelaçado · 4,3 Mb/s");
     assert.equal(qualitySummary(hevc), "1080p · o telemóvel tem de converter");
+    const starved = { ...p720, fps: 60, bitrateKbps: 1100 };
+    assert.equal(qualitySummary(starved), "720p · 60 i/s · 1,1 Mb/s (débito baixo)");
   });
 });

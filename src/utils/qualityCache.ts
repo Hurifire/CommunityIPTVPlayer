@@ -45,7 +45,18 @@ export function qualityKey(item: Pick<PlaylistItem, "streamUrl" | "xuiId">): str
   return item.xuiId ? `${host}|${item.xuiId}` : `${host}|h${fnv1a(item.streamUrl)}`;
 }
 
+// Parsed once per store: the list renders hundreds of chips per frame.
+const memo = new WeakMap<Store, Record<string, CachedQuality>>();
+
 function readAll(store: Store): Record<string, CachedQuality> {
+  const cached = memo.get(store);
+  if (cached) return cached;
+  const all = parseAll(store);
+  memo.set(store, all);
+  return all;
+}
+
+function parseAll(store: Store): Record<string, CachedQuality> {
   try {
     const raw = store.getItem(QUALITY_CACHE_KEY);
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
@@ -82,6 +93,7 @@ export function setCachedQuality(
       .slice(0, keys.length - MAX_ENTRIES)
       .forEach((k) => delete all[k]);
   }
+  memo.set(store, all);
   try {
     store.setItem(QUALITY_CACHE_KEY, JSON.stringify(all));
   } catch {

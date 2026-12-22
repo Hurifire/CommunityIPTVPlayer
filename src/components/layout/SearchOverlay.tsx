@@ -27,16 +27,12 @@ export interface SearchOpenFocus {
   seriesId?: string;
 }
 
+// Live TV only in this fork: movies, series, catch-up and "continue" are gone.
 const categories: Array<{ id: SearchCategory; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "live", label: "Live TV" },
-  { id: "movies", label: "Movies" },
-  { id: "catchup", label: "Catch-up" },
-  { id: "series", label: "Series" },
-  { id: "favorites", label: "Favorites" },
-  { id: "recents", label: "Recently Played" },
-  { id: "continue", label: "Continue Watching" },
-  { id: "settings", label: "Settings" },
+  { id: "live", label: "TV em direto" },
+  { id: "favorites", label: "Favoritos" },
+  { id: "recents", label: "Vistos há pouco" },
+  { id: "settings", label: "Definições" },
 ];
 
 const sectionLabel = (section: PlaylistItem["section"]): string => {
@@ -106,7 +102,7 @@ export const SearchOverlay = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const prevOpenRef = useRef(false);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<SearchCategory>("all");
+  const [category, setCategory] = useState<SearchCategory>("live");
   const [selectedGroup, setSelectedGroup] = useState("all");
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const debouncedQuery = useDebouncedValue(query, 160);
@@ -120,7 +116,7 @@ export const SearchOverlay = ({
     if (open && !prevOpenRef.current) {
       setQuery("");
       setSelectedGroup("all");
-      const nextCategory = initialFocus?.category ?? "all";
+      const nextCategory = initialFocus?.category ?? "live";
       setCategory(nextCategory);
       if (initialFocus?.seriesId) {
         setSelectedSeriesId(initialFocus.seriesId);

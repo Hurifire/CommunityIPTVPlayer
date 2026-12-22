@@ -162,7 +162,9 @@ export function qualitySummary(p: ProbeResult, opts?: ScoreOptions): string {
   }
   if (warnings.includes("interlaced")) parts.push("entrelaçado");
   else if (p.fps) parts.push(`${fpsText(p.fps)} i/s`);
-  if (p.bitrateKbps !== null) parts.push(formatMbps(p.bitrateKbps));
+  if (p.bitrateKbps !== null) {
+    parts.push(formatMbps(p.bitrateKbps) + (warnings.includes("lowBitrate") ? " (débito baixo)" : ""));
+  }
   return parts.join(" · ");
 }
 
