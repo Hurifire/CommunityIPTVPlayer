@@ -93,6 +93,8 @@ describe("labels", () => {
   it("formats short and summary labels in Portuguese", () => {
     assert.equal(qualityShort(p720), "720p50");
     assert.equal(qualityShort(i1080), "1080i");
+    // Unknown field order: no letter, and no fps glued to the height.
+    assert.equal(qualityShort({ ...hevc, fps: 25 }), "1080");
     assert.equal(qualitySummary(p720), "720p · 50 i/s · 3,1 Mb/s");
     assert.equal(qualitySummary(i1080), "1080i · entrelaçado · 4,3 Mb/s");
     assert.equal(qualitySummary(hevc), "1080 · o telemóvel tem de converter");

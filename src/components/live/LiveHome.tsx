@@ -505,7 +505,7 @@ const NowPlaying = ({ group, currentItem, playingSize, quality, onPlay, onStop }
 
   const rows: Array<[string, string]> = [];
   if (result) {
-    rows.push(["Imagem", `${result.width}×${result.height}, ${result.interlaced ? "entrelaçada" : "progressiva"}`]);
+    rows.push(["Imagem", `${result.width}×${result.height}, ${result.interlaced === null ? "varrimento desconhecido" : result.interlaced ? "entrelaçada" : "progressiva"}`]);
     if (result.fps) rows.push(["Fluidez", `${result.fps} imagens/s`]);
     if (result.bitrateKbps !== null) rows.push(["Débito médio", formatMbps(result.bitrateKbps)]);
     const formats = [codecName(result.videoCodec), codecName(result.audioCodec)].filter(Boolean).join(" + ");

@@ -39,9 +39,14 @@ export default defineConfig({
 
         // Quality measurement (relay.rs /api/probe): 8 s of the stream, no decoding.
         let probing = false;
-        let killProbe: (() => void) | null = null;
-        server.middlewares.use("/api/probe/stop", (_req, res) => {
-          killProbe?.();
+        let killProbe: (() => Promise<void>) | null = null;
+        server.middlewares.use("/api/probe/stop", async (_req, res) => {
+          // Answer only once ffmpeg has exited and let go of the provider's
+          // connection (one-connection accounts), like relay.rs probe_stop.
+          if (killProbe) {
+            await killProbe();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
           res.end("ok");
         });
         server.middlewares.use("/api/probe", async (req, res) => {
@@ -59,11 +64,18 @@ export default defineConfig({
           }
           probing = true;
           const source = result.target.toString();
+          const path = result.target.pathname;
+          const redact = (text: string): string => {
+            let out = text.split(source).join("<url>");
+            if (path.length > 1) out = out.split(path).join("/<path>");
+            return out.replace(/https?:\/\/[^\s'"]+/g, "<url>");
+          };
           const { spawn } = await import("node:child_process");
           const { default: ffmpegPath } = await import("ffmpeg-static");
           const child = spawn(
             typeof ffmpegPath === "string" ? ffmpegPath : "ffmpeg",
             ["-hide_banner", "-nostats", "-user_agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 ExoPlayerLib/2.18.1",
+              "-headers", `Referer: ${result.target.protocol}//${result.target.host}/\r\n`,
               "-rw_timeout", "10000000", "-i", source, "-t", "8", "-map", "0:v:0?", "-map", "0:a:0?",
               "-c", "copy", "-f", "null", "-"],
             { stdio: ["ignore", "ignore", "pipe"] },
@@ -71,15 +83,28 @@ export default defineConfig({
           let stderr = "";
           child.stderr.on("data", (chunk: Buffer) => {
             stderr += chunk.toString("utf8");
-            // Keep the stream lines (start) and the byte totals (end).
-            if (stderr.length > 64 * 1024) stderr = stderr.slice(0, 36 * 1024) + "\n…\n" + stderr.slice(-12 * 1024);
+            // Keep the stream lines (start) and the byte totals (end). Redact
+            // first and cut on line breaks, so no URL is left half-hidden.
+            if (stderr.length > 64 * 1024) {
+              const text = redact(stderr);
+              const headEnd = text.lastIndexOf("\n", 36 * 1024);
+              const tailStart = text.indexOf("\n", text.length - 12 * 1024);
+              stderr = text.slice(0, Math.max(headEnd, 0)) + "\n…" + (tailStart >= 0 ? text.slice(tailStart) : "");
+            }
           });
           let timedOut = false;
           const timer = setTimeout(() => {
             timedOut = true;
             child.kill("SIGKILL");
           }, 25_000);
-          killProbe = () => child.kill("SIGKILL");
+          const exited = new Promise<void>((resolve) => {
+            child.once("exit", () => resolve());
+            child.once("error", () => resolve());
+          });
+          killProbe = () => {
+            child.kill("SIGKILL");
+            return exited;
+          };
           req.on("close", () => child.kill("SIGKILL"));
           child.on("error", (error) => {
             clearTimeout(timer);
@@ -100,10 +125,7 @@ export default defineConfig({
               res.end("measurement timed out");
               return;
             }
-            const path = result.target.pathname;
-            let redacted = stderr.split(source).join("<url>");
-            if (path.length > 1) redacted = redacted.split(path).join("/<path>");
-            redacted = redacted.replace(/https?:\/\/[^\s'"]+/g, "<url>");
+            const redacted = redact(stderr);
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ ok: code === 0, exitCode: code, stderr: redacted }));
           });

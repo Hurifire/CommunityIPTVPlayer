@@ -144,9 +144,9 @@ function fpsText(fps: number): string {
   return Number.isInteger(fps) ? String(fps) : fps.toFixed(2).replace(".", ",");
 }
 
-/** "720p50", "1080i", "1080p25". */
+/** "720p50", "1080i", "1080p25"; "1080" when the scan is unknown. */
 export function qualityShort(p: ProbeResult): string {
-  if (p.interlaced || !p.fps) return lines(p);
+  if (p.interlaced !== false || !p.fps) return lines(p);
   return `${lines(p)}${Math.round(p.fps)}`;
 }
 

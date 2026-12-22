@@ -319,7 +319,11 @@ const App = () => {
       seen.add(i.streamUrl);
       keep.add(i.id);
     }
-    return playlistItems.filter((i) => keep.has(i.id));
+    // A kept catch-up copy is still a live channel: the player only builds
+    // the live fallbacks (ts/HLS/restream) for section "live".
+    return playlistItems
+      .filter((i) => keep.has(i.id))
+      .map((i) => (i.section === "live" ? i : { ...i, section: "live" as const }));
   }, [playlistItems]);
   const hasSeriesCatalog = useMemo(
     () => playlistItems.some((item) => item.section === "series" && item.kind === "series"),
@@ -1002,7 +1006,12 @@ const App = () => {
     setPlayingSize(null);
   }, [playerState.currentItem?.id]);
 
+  // Only the latest tap plays: a tap that is still waiting for a measurement
+  // to stop must not replace a channel chosen after it.
+  const playRequestRef = useRef(0);
+  const stoppingRef = useRef<Promise<void> | null>(null);
   const handlePlay = useCallback((item: PlaylistItem) => {
+    const request = ++playRequestRef.current;
     if (item.kind === "series") {
       if (item.playlistId !== state.activePlaylistId) setActivePlaylistId(item.playlistId);
       void ensureSeriesLoaded(item.id);
@@ -1015,8 +1024,16 @@ const App = () => {
     }
     // A measurement holds the provider's (often single) connection: kill it
     // first, then start the stream.
-    if (measuringBusy()) {
-      void stopMeasuring().then(() => {
+    if (measuringBusy() && !stoppingRef.current) {
+      const stopping = stopMeasuring().finally(() => {
+        if (stoppingRef.current === stopping) stoppingRef.current = null;
+      });
+      stoppingRef.current = stopping;
+    }
+    // A tap made while that stop is still running waits for it too.
+    if (stoppingRef.current) {
+      void stoppingRef.current.then(() => {
+        if (request !== playRequestRef.current) return;
         setCurrentItem(item);
         pushRecentForItem(item);
       });
